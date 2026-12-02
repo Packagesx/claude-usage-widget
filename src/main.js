@@ -6,6 +6,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 const { fetchAgyUsage } = require('./agy');
+const { fetchCodexUsage } = require('./codex');
 
 const PARTITION = 'persist:claude';
 const BASE = 'https://claude.ai';
@@ -31,6 +32,7 @@ const DEFAULTS = {
   lowfx: false,               // reduce ambient animation
   theme: 'system',            // system | dark | light
   agy: true,                  // show Antigravity CLI quota when `agy` is installed
+  codex: true,                // show ChatGPT/Codex limits when the Codex CLI is signed in
   icon: 'box',                // header icon: box | spark | custom
   pets: ['orange', 'sleepy'], // pixel cats walking in the glass (ids of built-ins or custom-*)
   customPets: [],             // [{ id, mime }] images the user added
@@ -175,6 +177,8 @@ function buildTrayMenu() {
       click: (i) => { app.setLoginItemSettings({ openAtLogin: i.checked }); } },
     { label: 'แสดงโควตา Antigravity (agy CLI)', type: 'checkbox', checked: settings.agy,
       click: (i) => { settings.agy = i.checked; saveSettings(); refreshAgy(true); } },
+    { label: 'แสดงโควตา ChatGPT (Codex CLI)', type: 'checkbox', checked: settings.codex,
+      click: (i) => { settings.codex = i.checked; saveSettings(); refreshCodex(); } },
     { label: 'แจ้งเตือนเมื่อใช้ถึง 80% / 95%', type: 'checkbox', checked: settings.notify,
       click: (i) => { settings.notify = i.checked; saveSettings(); } },
     { label: 'ความถี่รีเฟรช', submenu: [1, 2, 5, 10].map(interval) },
@@ -472,6 +476,19 @@ async function refreshAgy(force = false) {
   }
 }
 
+// ChatGPT plan's Codex limits — one small HTTPS call, so it simply follows the normal refresh.
+let lastCodex = null, codexBusy = false;
+async function refreshCodex() {
+  if (codexBusy) return;
+  codexBusy = true;
+  try { lastCodex = settings.codex ? await fetchCodexUsage() || lastCodex : null; }
+  catch (e) { if (e.code === 'NOAUTH' || e.code === 'EXPIRED') lastCodex = null; } // network blips keep the last reading
+  finally {
+    codexBusy = false;
+    if (lastPayload && lastPayload.state === 'ok') send({ ...lastPayload, codex: lastCodex });
+  }
+}
+
 async function refresh() {
   if (inflight) return; inflight = true;
   send({ ...(lastPayload || {}), state: 'loading' });
@@ -489,9 +506,10 @@ async function refresh() {
     const sess = items.find(i => i.key === 'five_hour');
     const burn = recordSession(sess);
     notifyReset(sess);
-    send({ state: 'ok', items, burn, products: lastProducts, agy: lastAgy, org: orgLabel(org), updatedAt: Date.now() });
+    send({ state: 'ok', items, burn, products: lastProducts, agy: lastAgy, codex: lastCodex, org: orgLabel(org), updatedAt: Date.now() });
     refreshProducts();
-    refreshAgy(); // "This week's usage by product" — throttled, arrives a moment later
+    refreshAgy();
+    refreshCodex(); // "This week's usage by product" — throttled, arrives a moment later
     maybeNotify(items);
     const five = items.find(i => i.key === 'five_hour');
     tray && tray.setToolTip(`Claude Usage${five ? ` — Session ${Math.round(five.pct)}%` : ''}`);
